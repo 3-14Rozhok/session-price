@@ -22,8 +22,16 @@ window.__ModuleLoader__.load({
       '[data-session-panel-section="dsh-context"] .lc-psec-foot-body > .lc-psec-unit:nth-last-child(2) > .lc-psec-sep { display: none !important; }',
     ].join(' ')
 
+    // The current-session permission trigger is the "Full access" badge above
+    // the composer. Remove that badge from the page; the permission can still
+    // be changed with `/permission` or in General settings.
+    const GLOBAL_CSS = [
+      '[data-slot="conversation.input.permission"] { display: none !important; }',
+    ].join('\n')
+
     const dictionaries = {
       ru: {
+        headerOpenPanel: 'Открыть панель цены сеанса',
         numberLocale: 'ru-RU',
         unavailable: 'Нет цены',
         tooltipSaved: 'Экономия на кэше: {amount}',
@@ -38,6 +46,7 @@ window.__ModuleLoader__.load({
         monthUnavailable: '—',
       },
       en: {
+        headerOpenPanel: 'Open the session price panel',
         numberLocale: 'en-US',
         unavailable: 'No price',
         tooltipSaved: 'Saved by cache: {amount}',
@@ -52,6 +61,7 @@ window.__ModuleLoader__.load({
         monthUnavailable: '—',
       },
       zh: {
+        headerOpenPanel: '打开会话价格面板',
         numberLocale: 'zh-CN',
         unavailable: '暂无价格',
         tooltipSaved: '缓存节省：{amount}',
@@ -220,11 +230,7 @@ window.__ModuleLoader__.load({
       usdText === null ? null : h('span', null, rubText)))
     }
 
-    function SessionPrice(props) {
-      const t = props.t
-      const price = props.useProjection('sessionPrice')
-      const rate = useRubRate()
-      const locale = t('numberLocale')
+    function priceTexts(price, t, rate, locale) {
       const pricedCalls = price?.pricedCalls ?? 0
       const unpricedCalls = price?.unpricedCalls ?? 0
       const loading = price === undefined
@@ -236,7 +242,6 @@ window.__ModuleLoader__.load({
           ? t('unavailable')
           : `${formatUsdFixed(usd, locale, 2)}${unpricedCalls > 0 ? '*' : ''}`
       const rubText = loading || unusable ? '' : `≈ ${formatRub(usd * rate.usdRub, locale)}`
-      const savedText = formatUsd(price?.cacheSavingsUsd ?? 0, locale)
       const tooltip = loading
         ? t('tooltipLoading')
         : [
@@ -247,6 +252,15 @@ window.__ModuleLoader__.load({
           ...rate.source === 'cbr' ? [] : [t('tooltipFallbackRate')],
           ...unpricedCalls > 0 ? [t('tooltipUnpriced', { calls: unpricedCalls })] : [],
         ].join('\n')
+      return { usdText, rubText, tooltip, loading, unusable }
+    }
+
+    function SessionPrice(props) {
+      const t = props.t
+      const price = props.useProjection('sessionPrice')
+      const rate = useRubRate()
+      const locale = t('numberLocale')
+      const { usdText, rubText, tooltip, unusable } = priceTexts(price, t, rate, locale)
       const detailsId = React.useId()
 
       return h('div', {
@@ -322,10 +336,275 @@ window.__ModuleLoader__.load({
       }, tooltip))
     }
 
+    const MOBILE_HEADER_QUERY = '(max-width: 767px)'
+
+    // On a phone the price block is the panel's entry: hide the stock list
+    // toggle and put the block on the second header row (the View tabs row)
+    // where the header has free space. HeaderPriceContent measures that row
+    // at runtime, so it lands in the right place in the browser and in the
+    // phone app's WebView, whose header geometry differs from the stock one.
+    const HEADER_CSS = [
+      '@media (max-width: 767px) {',
+      '  [data-session-panel-toggle] { display: none !important; }',
+      '}',
+      // Keep a comfortable touch target around the compact text. The app's
+      // phone layout may also enforce one with its own min-size rule.
+      '@media (pointer: coarse) {',
+      '  [data-session-price-header] {',
+      '    min-width: 44px !important;',
+      '    min-height: 44px !important;',
+      '  }',
+      '}',
+      '[data-session-price-header]:active { opacity: 0.7; }',
+      '[data-session-price-header]:focus-visible {',
+      '  outline: 2px solid var(--dsw-alias-label-primary, currentColor);',
+      '  outline-offset: 2px;',
+      '  border-radius: 4px;',
+      '}',
+    ].join('\n')
+
+    // A compact current-price block for the chat header on narrow screens.
+    // Tapping it opens the Session panel, so the panel toggle button is not
+    // needed on a phone. It is one block on one line: USD and RUB, no month.
+    function HeaderPriceContent(props) {
+      const t = props.t
+      const price = props.useProjection('sessionPrice')
+      const rate = useRubRate()
+      const locale = t('numberLocale')
+      const { usdText, rubText, tooltip, unusable } = priceTexts(price, t, rate, locale)
+      const chipRef = React.useRef(null)
+      const openPanel = () => {
+        // The stock Session panel toggle owns the panel's visibility state.
+        // Trigger its click; the button is hidden on mobile but stays mounted.
+        const button = document.getElementById(`dsh-session-panel-toggle-${props.sessionId}`)
+          ?? document.querySelector('[data-session-panel-toggle]')
+        if (button !== null) button.click()
+      }
+      const onKeyDown = (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        openPanel()
+      }
+
+      // Measure the View tabs row instead of relying on its pixel position.
+      // The stock header and the app's WebView wrapper do not have identical
+      // heights, so a top/right offset breaks in one of them. An absolute
+      // block centered on the first tab label is independent of both layouts.
+      // Its containing block is the title row: that row is a container-type
+      // (layout containment) and is made position: relative here, so the
+      // coordinates below stay stable instead of depending on the WebView.
+      // Raising the title row above the tabs also raises the block.
+      React.useLayoutEffect(() => {
+        const chip = chipRef.current
+        if (chip === null) return
+        const header = chip.closest('header')
+        if (header === null) return
+        if (typeof window === 'undefined' || typeof document === 'undefined') return
+
+        let frame = 0
+        let raisedTitleRow = null
+        let previousTitleRowPosition = ''
+        let previousTitleRowZIndex = ''
+        const hiddenToggles = new Map()
+
+        const restoreTitleRow = () => {
+          if (raisedTitleRow === null) return
+          raisedTitleRow.style.position = previousTitleRowPosition
+          raisedTitleRow.style.zIndex = previousTitleRowZIndex
+          raisedTitleRow = null
+        }
+
+        const hideToggles = () => {
+          for (const toggle of header.querySelectorAll('[data-session-panel-toggle]')) {
+            if (hiddenToggles.has(toggle)) continue
+            hiddenToggles.set(toggle, {
+              value: toggle.style.getPropertyValue('display'),
+              priority: toggle.style.getPropertyPriority('display'),
+            })
+            toggle.style.setProperty('display', 'none', 'important')
+          }
+        }
+
+        const clearChipPosition = () => {
+          for (const property of ['position', 'top', 'right', 'left', 'bottom', 'zIndex', 'transform']) {
+            chip.style.removeProperty(property)
+          }
+        }
+
+        const place = () => {
+          frame = 0
+          hideToggles()
+          const tabs = header.querySelector('[data-conversation-tabs]')
+          const tabsRow = tabs === null ? null : tabs.parentElement
+          if (tabs === null || tabsRow === null) {
+            clearChipPosition()
+            restoreTitleRow()
+            return
+          }
+          const tab = tabs.querySelector('[role="tab"]')
+          if (tab === null) {
+            clearChipPosition()
+            restoreTitleRow()
+            return
+          }
+          const titleRow = tabsRow.previousElementSibling
+          if (titleRow !== raisedTitleRow) {
+            restoreTitleRow()
+            raisedTitleRow = titleRow
+            if (raisedTitleRow !== null) {
+              previousTitleRowPosition = raisedTitleRow.style.position
+              previousTitleRowZIndex = raisedTitleRow.style.zIndex
+              raisedTitleRow.style.position = 'relative'
+              raisedTitleRow.style.zIndex = '2'
+            }
+          }
+          if (raisedTitleRow === null) {
+            clearChipPosition()
+            return
+          }
+          // Center on the label's text line rather than on the padded button;
+          // the tab extends 10px above and below its text as a hit target.
+          const label = tab.querySelector('[class*="_tabLabel"]') ?? tab
+          const labelRect = label.getBoundingClientRect()
+          const line = labelRect.height > 0 ? labelRect : tab.getBoundingClientRect()
+          if (line.height === 0) {
+            clearChipPosition()
+            restoreTitleRow()
+            return
+          }
+          const centerY = line.top + line.height / 2
+          const headerRect = header.getBoundingClientRect()
+          const titleRect = raisedTitleRow.getBoundingClientRect()
+          const headerStyle = window.getComputedStyle(header)
+          const paddingRight = Number.parseFloat(headerStyle.paddingRight) || 0
+          const right = Math.max(0, titleRect.right - (headerRect.right - paddingRight))
+          const top = centerY - titleRect.top
+
+          chip.style.position = 'absolute'
+          chip.style.top = `${top}px`
+          chip.style.right = `${right}px`
+          chip.style.left = 'auto'
+          chip.style.bottom = 'auto'
+          chip.style.zIndex = '3'
+          chip.style.transform = 'translateY(-50%)'
+        }
+
+        const schedule = () => {
+          if (frame !== 0) return
+          frame = window.requestAnimationFrame(place)
+        }
+
+        place()
+
+        const resizeObserver = typeof ResizeObserver === 'undefined'
+          ? null
+          : new ResizeObserver(schedule)
+        resizeObserver?.observe(header)
+        const mutationObserver = typeof MutationObserver === 'undefined'
+          ? null
+          : new MutationObserver(schedule)
+        mutationObserver?.observe(header, { childList: true, subtree: true, characterData: true })
+        window.addEventListener('resize', schedule)
+        window.addEventListener('orientationchange', schedule)
+        window.visualViewport?.addEventListener('resize', schedule)
+        return () => {
+          if (frame !== 0) window.cancelAnimationFrame(frame)
+          resizeObserver?.disconnect()
+          mutationObserver?.disconnect()
+          window.removeEventListener('resize', schedule)
+          window.removeEventListener('orientationchange', schedule)
+          window.visualViewport?.removeEventListener('resize', schedule)
+          clearChipPosition()
+          restoreTitleRow()
+          for (const [toggle, previous] of hiddenToggles) {
+            if (previous.value === '') toggle.style.removeProperty('display')
+            else toggle.style.setProperty('display', previous.value, previous.priority)
+          }
+        }
+      }, [])
+
+      return h(React.Fragment, null,
+        h('style', { key: 'header-price-style' }, HEADER_CSS),
+        h('div', {
+          'data-session-price-header': '',
+          ref: chipRef,
+          role: 'button',
+          tabIndex: 0,
+          title: tooltip,
+          'aria-label': `${usdText}${rubText === '' ? '' : ` ${rubText}`}, ${t('headerOpenPanel')}`,
+          // Keep the panel's outside-pointerdown dismissal from closing it
+          // before the click below runs its toggle, so the block closes the
+          // panel too instead of reopening it in the same tap.
+          onPointerDown: (event) => {
+            event.stopPropagation()
+            event.nativeEvent.stopImmediatePropagation?.()
+          },
+          onClick: openPanel,
+          onKeyDown,
+          style: {
+            display: 'inline-flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flex: 'none',
+            gap: '0',
+            minWidth: 0,
+            padding: '0 2px',
+            lineHeight: 1,
+            whiteSpace: 'nowrap',
+            fontVariantNumeric: 'tabular-nums',
+            cursor: 'pointer',
+            userSelect: 'none',
+            WebkitTapHighlightColor: 'transparent',
+          },
+        },
+        h('span', {
+          style: {
+            display: 'inline-flex',
+            alignItems: 'baseline',
+            gap: '4px',
+            minWidth: 0,
+          },
+        },
+        h('span', {
+          style: {
+            color: 'var(--dsw-alias-label-primary)',
+            fontSize: unusable ? '11px' : '13px',
+            fontWeight: 600,
+            lineHeight: 1,
+          },
+        }, usdText),
+        rubText === '' ? null : h('span', {
+          style: {
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '11px',
+            fontWeight: 400,
+            lineHeight: 1,
+          },
+        }, rubText))))
+    }
+
+    function HeaderPrice(props) {
+      const narrow = props.useMediaQuery(MOBILE_HEADER_QUERY)
+      if (!narrow) return null
+      return h(HeaderPriceContent, {
+        t: props.t,
+        useProjection: props.useProjection,
+        sessionId: props.sessionId,
+      })
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register('sessionPrice', dictionaries), 'session-price: dictionaries')
+        ctx.effect(() => {
+          const style = document.createElement('style')
+          style.setAttribute('data-session-price-style', '')
+          style.textContent = GLOBAL_CSS
+          document.head.appendChild(style)
+          return () => { style.remove() }
+        }, 'session-price: global styles')
         ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
           name: 'conversation.session.panel.section',
           id: 'session-price',
@@ -335,6 +614,12 @@ window.__ModuleLoader__.load({
           // space keeps the price visible without printing a heading.
           label: () => '\u200b',
         }, SessionPrice))
+        ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+          name: 'conversation.session.header.utilities',
+          id: 'session-price-header',
+          order: 0,
+          locale: 'sessionPrice',
+        }, HeaderPrice))
       },
     }
   },

@@ -5,8 +5,12 @@ Shows an estimated Session cost in USD and rubles in the chat's **Session panel*
 ## What it shows
 
 - The Session's estimated API price in USD with two decimals, with an approximate ruble value (no decimals) to its right.
+- On a narrow screen (phone width, up to 767px) a single compact one-line block with the current Session price is shown on the second line of the chat header, to the right of the View tabs: USD and rubles side by side (`0.06 $ ≈ 5 ₽`). It is one block and does not include the monthly total.
+- On that narrow screen the panel toggle button (the list icon) is hidden; tapping the price block opens and closes the Session panel. The block should always be treated as the second header line, on the right, vertically centered with the View tabs.
+- The phone's Session panel opens with the same contents as on desktop, including the monthly total and the other panel sections. Only the header entry is compact on a phone.
 - A compact muted block in the top-right corner of the Session panel shows the estimated calendar-month total across all Sessions: an English short month label (for example `dec:`) to the left of two stacked lines, USD with one decimal and rubles without decimals. It has no border and its height does not exceed the Session price line.
 - Hovering or focusing the card reveals the cache saving, the no-cache estimate, peak/off-peak call counts, the exchange rate, and unpriced-call count.
+- The current-session permission trigger above the composer (the "Full access" badge and its logo) is hidden. The permission can still be changed with `/permission` or from the default-session permission setting.
 - While the plugin is enabled, the Environment section and a few detailed labels inside the dsh-context card are hidden: its section heading, the context usage percentage, the Delta/Timeline row, and the subagent footer count. The rest of the Session panel stays visible. Turn the plugin off to restore everything.
 
 ## Pricing and exchange rate
