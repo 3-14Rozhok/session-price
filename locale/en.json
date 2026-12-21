@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Rozhok/ Session price",
+    "description": "Shows an estimated session cost in USD and rubles, with cache savings, in the chat's Session panel."
+  }
+}
