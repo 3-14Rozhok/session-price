@@ -128,17 +128,18 @@ window.__ModuleLoader__.load({
 
     const DAY_MS = 24 * 60 * 60 * 1000
     const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+    const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000
     const PEAK_LOOKAHEAD_MS = 7 * DAY_MS
     const PEAK_WINDOWS = [
       { startMinute: 9 * 60, endMinute: 12 * 60 },
       { startMinute: 14 * 60, endMinute: 18 * 60 },
     ]
-    const PEAK_COLORS = { peak: '#f59e0b', off: '#22c55e' }
+    const PEAK_COLORS = { peak: '#ff7900', off: '#22c55e' }
 
     // The same DeepSeek peak windows the cost model uses: Beijing time,
     // Monday-Friday, 09:00-12:00 and 14:00-18:00. In Moscow time those are
     // weekdays 04:00-07:00 and 09:00-13:00. The indicator below shows the
-    // current status and the next 24 hours without printing any time labels.
+    // current status, the next 24 hours, and when the next period starts.
     const BEIJING_CLOCK = new Intl.DateTimeFormat('en-US', {
       timeZone: 'Asia/Shanghai',
       year: 'numeric',
@@ -183,10 +184,14 @@ window.__ModuleLoader__.load({
       const upcoming = peakPeriods(now, now + PEAK_LOOKAHEAD_MS)
       const current = upcoming.find(period => period.start <= now && now < period.end)
       if (current !== undefined) {
-        return { inPeak: true, remainingMs: current.end - now }
+        return { inPeak: true, remainingMs: current.end - now, nextChangeMs: current.end }
       }
       const next = upcoming.find(period => period.start > now)
-      return { inPeak: false, remainingMs: next === undefined ? null : next.start - now }
+      return {
+        inPeak: false,
+        remainingMs: next === undefined ? null : next.start - now,
+        nextChangeMs: next === undefined ? null : next.start,
+      }
     }
 
     function formatPeakDuration(ms, inPeak, t) {
@@ -201,6 +206,25 @@ window.__ModuleLoader__.load({
         text += `${minutes}${inPeak ? t('peakMinuteShort') : t('peakMinute')}`
       }
       return text
+    }
+
+    function formatMoscowClock(ms) {
+      const date = new Date(ms + MOSCOW_OFFSET_MS)
+      return `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`
+    }
+
+    function formatMoscowDateTime(ms, locale) {
+      const parts = {}
+      for (const part of new Intl.DateTimeFormat(locale, {
+        timeZone: 'Europe/Moscow',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date(ms))) {
+        if (part.type !== 'literal') parts[part.type] = part.value
+      }
+      return `${parts.weekday ?? ''} ${parts.hour ?? ''}:${parts.minute ?? ''}`.trim()
     }
 
     function useNow() {
@@ -236,7 +260,7 @@ window.__ModuleLoader__.load({
     function PeakTag(props) {
       const color = PEAK_COLORS[props.inPeak ? 'peak' : 'off']
       const background = props.inPeak
-        ? 'rgba(245, 158, 11, 0.14)'
+        ? 'rgba(255, 121, 0, 0.14)'
         : 'rgba(34, 197, 94, 0.14)'
       return h('span', {
         'data-session-price-peak-tag': props.inPeak ? 'peak' : 'off',
@@ -386,15 +410,27 @@ window.__ModuleLoader__.load({
 
     function PeakPrice(props) {
       const t = props.t
+      const locale = t('numberLocale')
       const now = useNow()
       const peak = peakStateAt(now)
       const barPeriods = peakPeriods(now, now + DAY_MS)
       const duration = peak.remainingMs === null
         ? null
         : formatPeakDuration(peak.remainingMs, peak.inPeak, t)
+      const nextChangePct = peak.nextChangeMs === null
+        ? null
+        : ((peak.nextChangeMs - now) / DAY_MS) * 100
+      // The label starts at the left edge of the next segment. Near the right
+      // edge of the 24-hour bar there is no room for it, so it moves to the
+      // hint (for example a weekend's next peak).
+      const showNextOnBar = nextChangePct !== null && nextChangePct > 0 && nextChangePct <= 88
+      const nextClock = showNextOnBar ? formatMoscowClock(peak.nextChangeMs) : null
+      const nextHint = !showNextOnBar && peak.nextChangeMs !== null
+        ? ` · ${formatMoscowDateTime(peak.nextChangeMs, locale)}`
+        : ''
       const hint = duration === null
         ? null
-        : t(peak.inPeak ? 'peakLeft' : 'peakUntil', { duration })
+        : t(peak.inPeak ? 'peakLeft' : 'peakUntil', { duration }) + nextHint
 
       return h('div', {
         'data-session-price-peak': peak.inPeak ? 'peak' : 'off',
@@ -438,7 +474,7 @@ window.__ModuleLoader__.load({
           bottom: 0,
           left: `${((period.start - now) / DAY_MS) * 100}%`,
           width: `${((period.end - period.start) / DAY_MS) * 100}%`,
-          backgroundImage: 'repeating-linear-gradient(135deg, #fbbf24 0 5px, #d97706 5px 10px)',
+          background: PEAK_COLORS.peak,
         },
       }))),
       h('span', {
@@ -454,7 +490,29 @@ window.__ModuleLoader__.load({
           boxShadow: '0 0 0 1px var(--dsw-alias-bg-layer-1, transparent)',
           pointerEvents: 'none',
         },
-      })),
+      }),
+      nextClock === null ? null : h('span', {
+        'data-session-price-peak-next': '',
+        style: {
+          position: 'absolute',
+          left: `${nextChangePct}%`,
+          top: 0,
+          bottom: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          transform: 'translateX(2px)',
+          color: '#4b5563',
+          fontSize: '10px',
+          fontWeight: 700,
+          lineHeight: 1,
+          letterSpacing: '0.1px',
+          fontVariantNumeric: 'tabular-nums',
+          pointerEvents: 'none',
+          userSelect: 'none',
+          whiteSpace: 'nowrap',
+        },
+      }, nextClock),
+      ),
       h('div', {
         style: {
           display: 'flex',
@@ -865,7 +923,7 @@ window.__ModuleLoader__.load({
           padding: '1px 8px',
           borderRadius: '999px',
           background: peak.inPeak
-            ? 'rgba(245, 158, 11, 0.10)'
+            ? 'rgba(255, 121, 0, 0.10)'
             : 'rgba(34, 197, 94, 0.10)',
           color: 'var(--dsw-alias-label-tertiary)',
           fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
