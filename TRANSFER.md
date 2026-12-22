@@ -1,6 +1,6 @@
 # Перенос плагина в другой контейнер
 
-Готовый архив: `/home/node/nikita/Rozhok-session-price-plugin-1.0.0.tar.gz`.
+Готовый архив: `Rozhok-session-price-plugin-1.1.0.tar.gz` (приложен к релизу v1.1.0).
 
 Внутри уже лежит `node_modules` с зависимостью `zod`, поэтому целевому контейнеру не нужен доступ в npm-реестр.
 
@@ -9,9 +9,8 @@
 Если оба контейнера запущены на одном Docker-хосте:
 
 ```bash
-docker cp /home/node/nikita/Rozhok-session-price-plugin-1.0.0.tar.gz <container>:/tmp/
-docker exec <container> mkdir -p /home/node/nikita
-docker exec <container> tar -xzf /tmp/Rozhok-session-price-plugin-1.0.0.tar.gz -C /home/node/nikita
+docker cp Rozhok-session-price-plugin-1.1.0.tar.gz <container>:/tmp/
+docker exec <container> sh -lc 'mkdir -p "$HOME" && tar -xzf /tmp/Rozhok-session-price-plugin-1.1.0.tar.gz -C "$HOME"'
 ```
 
 Если у контейнеров общий volume — просто положи туда архив и распакуй тем же `tar`.
@@ -19,25 +18,23 @@ docker exec <container> tar -xzf /tmp/Rozhok-session-price-plugin-1.0.0.tar.gz -
 Если контейнер доступен по SSH:
 
 ```bash
-scp /home/node/nikita/Rozhok-session-price-plugin-1.0.0.tar.gz user@host:/tmp/
-ssh user@host 'mkdir -p /home/node/nikita && tar -xzf /tmp/Rozhok-session-price-plugin-1.0.0.tar.gz -C /home/node/nikita'
+scp Rozhok-session-price-plugin-1.1.0.tar.gz user@host:/tmp/
+ssh user@host 'mkdir -p "$HOME" && tar -xzf /tmp/Rozhok-session-price-plugin-1.1.0.tar.gz -C "$HOME"'
 ```
 
-Путь `/home/node/nikita` подставь под домашнюю директорию пользователя DSH в целевом контейнере.
+Архив распаковывает каталог `Rozhok-session-price-plugin` в домашнюю директорию DSH.
 
 ## 2. Установить в DSH
 
-В целевом DSH открой **Plugins → Add plugin → Local directory** и укажи:
-
-```text
-/home/node/nikita/Rozhok-session-price-plugin
-```
+В целевом DSH открой **Plugins → Add plugin → Local directory** и укажи путь к распакованной папке `Rozhok-session-price-plugin` в домашней директории DSH.
 
 Если в целевом агенте доступен инструмент `plugin_manager`, можно установить так:
 
 ```text
-plugin_manager action=install_bundle target=/home/node/nikita/Rozhok-session-price-plugin
+plugin_manager action=install_bundle target=<home>/Rozhok-session-price-plugin
 ```
+
+Замени `<home>` на домашнюю директорию DSH в целевом контейнере.
 
 После установки проверь, что плагин появился с названием **Rozhok/ Session price** (в русской локали — **Rozhok/ Цена сеанса**), включён и в профиле применён результат `application: applied`. Открой чат и обнови страницу.
 

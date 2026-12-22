@@ -1,6 +1,6 @@
 {
   "name": "@local/session-price",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Shows an estimated session price in USD and rubles in the chat's Session panel.",
