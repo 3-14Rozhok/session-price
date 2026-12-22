@@ -14,6 +14,8 @@ window.__ModuleLoader__.load({
     const PANEL_CSS = [
       '[data-session-panel-section="session-price"] > :first-child { display: none !important; }',
       '[data-session-panel-section="session-price"] { margin-top: 0 !important; padding-top: 0 !important; border-top: 0 !important; }',
+      '[data-session-panel-section="session-price-peak"] > :first-child { display: none !important; }',
+      '[data-session-panel-section="session-price-peak"], [data-session-panel-section="subagents"] { margin-top: 0 !important; padding-top: 6px !important; border-top: 0 !important; }',
       '[data-session-panel-section="environment"] { display: none !important; }',
       '[data-session-panel-section="dsh-context"] > :first-child { display: none !important; }',
       '[data-session-panel-section="dsh-context"] .lc-psec-pct { display: none !important; }',
@@ -44,6 +46,12 @@ window.__ModuleLoader__.load({
         monthTooltip: 'Оценка расходов за календарный месяц по всем сеансам',
         monthLoading: '…',
         monthUnavailable: '—',
+        peakUntil: 'до пика осталось {duration}',
+        peakLeft: 'пик ещё {duration}',
+        peakDay: 'д',
+        peakHour: 'ч',
+        peakMinute: 'мин',
+        peakMinuteShort: 'м',
       },
       en: {
         headerOpenPanel: 'Open the session price panel',
@@ -59,6 +67,12 @@ window.__ModuleLoader__.load({
         monthTooltip: 'Estimated spend for the calendar month across all sessions',
         monthLoading: '…',
         monthUnavailable: '—',
+        peakUntil: 'peak starts in {duration}',
+        peakLeft: 'peak ends in {duration}',
+        peakDay: 'd',
+        peakHour: 'h',
+        peakMinute: 'm',
+        peakMinuteShort: 'm',
       },
       zh: {
         headerOpenPanel: '打开会话价格面板',
@@ -74,6 +88,12 @@ window.__ModuleLoader__.load({
         monthTooltip: '所有会话按自然月估算的支出',
         monthLoading: '…',
         monthUnavailable: '—',
+        peakUntil: '距高峰还有 {duration}',
+        peakLeft: '高峰还剩 {duration}',
+        peakDay: '天',
+        peakHour: '小时',
+        peakMinute: '分钟',
+        peakMinuteShort: '分',
       },
     }
 
@@ -104,6 +124,140 @@ window.__ModuleLoader__.load({
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       }).format(value)
+    }
+
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+    const PEAK_LOOKAHEAD_MS = 7 * DAY_MS
+    const PEAK_WINDOWS = [
+      { startMinute: 9 * 60, endMinute: 12 * 60 },
+      { startMinute: 14 * 60, endMinute: 18 * 60 },
+    ]
+    const PEAK_COLORS = { peak: '#f59e0b', off: '#22c55e' }
+
+    // The same DeepSeek peak windows the cost model uses: Beijing time,
+    // Monday-Friday, 09:00-12:00 and 14:00-18:00. In Moscow time those are
+    // weekdays 04:00-07:00 and 09:00-13:00. The indicator below shows the
+    // current status and the next 24 hours without printing any time labels.
+    const BEIJING_CLOCK = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+
+    function beijingParts(ms) {
+      const parts = {}
+      for (const part of BEIJING_CLOCK.formatToParts(new Date(ms))) {
+        if (part.type !== 'literal') parts[part.type] = Number(part.value)
+      }
+      return parts
+    }
+
+    function peakPeriods(fromMs, toMs) {
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return []
+      const from = beijingParts(fromMs)
+      const baseUtc = Date.UTC(from.year, from.month - 1, from.day)
+      const lastDay = -1 + Math.ceil((toMs - fromMs) / DAY_MS) + 1
+      const periods = []
+      for (let offset = -1; offset <= lastDay; offset += 1) {
+        const day = new Date(baseUtc + offset * DAY_MS)
+        const weekday = day.getUTCDay()
+        if (weekday === 0 || weekday === 6) continue
+        const dayStart = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()) - BEIJING_OFFSET_MS
+        for (const window of PEAK_WINDOWS) {
+          const start = Math.max(fromMs, dayStart + window.startMinute * 60_000)
+          const end = Math.min(toMs, dayStart + window.endMinute * 60_000)
+          if (end > start) periods.push({ start, end })
+        }
+      }
+      periods.sort((left, right) => left.start - right.start)
+      return periods
+    }
+
+    function peakStateAt(now) {
+      const upcoming = peakPeriods(now, now + PEAK_LOOKAHEAD_MS)
+      const current = upcoming.find(period => period.start <= now && now < period.end)
+      if (current !== undefined) {
+        return { inPeak: true, remainingMs: current.end - now }
+      }
+      const next = upcoming.find(period => period.start > now)
+      return { inPeak: false, remainingMs: next === undefined ? null : next.start - now }
+    }
+
+    function formatPeakDuration(ms, inPeak, t) {
+      const totalMinutes = Math.max(1, Math.ceil(ms / 60_000))
+      const days = Math.floor(totalMinutes / 1440)
+      const hours = Math.floor((totalMinutes % 1440) / 60)
+      const minutes = totalMinutes % 60
+      let text = ''
+      if (days > 0) text += `${days}${t('peakDay')}`
+      if (hours > 0) text += `${hours}${t('peakHour')}`
+      if (minutes > 0 || text === '') {
+        text += `${minutes}${inPeak ? t('peakMinuteShort') : t('peakMinute')}`
+      }
+      return text
+    }
+
+    function useNow() {
+      const [now, setNow] = React.useState(() => Date.now())
+      React.useEffect(() => {
+        let timer = 0
+        let live = true
+        const arm = () => {
+          if (!live) return
+          const delay = 60_000 - (Date.now() % 60_000) + 20
+          timer = window.setTimeout(() => {
+            setNow(Date.now())
+            arm()
+          }, delay)
+        }
+        arm()
+        const refresh = () => {
+          if (document.visibilityState === 'hidden') return
+          setNow(Date.now())
+        }
+        document.addEventListener('visibilitychange', refresh)
+        window.addEventListener('focus', refresh)
+        return () => {
+          live = false
+          window.clearTimeout(timer)
+          document.removeEventListener('visibilitychange', refresh)
+          window.removeEventListener('focus', refresh)
+        }
+      }, [])
+      return now
+    }
+
+    function PeakTag(props) {
+      const color = PEAK_COLORS[props.inPeak ? 'peak' : 'off']
+      const background = props.inPeak
+        ? 'rgba(245, 158, 11, 0.14)'
+        : 'rgba(34, 197, 94, 0.14)'
+      return h('span', {
+        'data-session-price-peak-tag': props.inPeak ? 'peak' : 'off',
+        style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flex: 'none',
+          boxSizing: 'border-box',
+          padding: props.compact ? '1px 3px' : '2px 5px',
+          border: `1px solid ${color}`,
+          borderRadius: '4px',
+          color,
+          background,
+          fontSize: props.compact ? '9px' : '10px',
+          fontWeight: 600,
+          lineHeight: 1,
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+        },
+      }, props.inPeak ? 'x2' : 'x1')
     }
 
     function useRubRate() {
@@ -228,6 +382,101 @@ window.__ModuleLoader__.load({
         ? state.loading ? t('monthLoading') : t('monthUnavailable')
         : usdText),
       usdText === null ? null : h('span', null, rubText)))
+    }
+
+    function PeakPrice(props) {
+      const t = props.t
+      const now = useNow()
+      const peak = peakStateAt(now)
+      const barPeriods = peakPeriods(now, now + DAY_MS)
+      const duration = peak.remainingMs === null
+        ? null
+        : formatPeakDuration(peak.remainingMs, peak.inPeak, t)
+      const hint = duration === null
+        ? null
+        : t(peak.inPeak ? 'peakLeft' : 'peakUntil', { duration })
+
+      return h('div', {
+        'data-session-price-peak': peak.inPeak ? 'peak' : 'off',
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px',
+          minWidth: 0,
+          padding: '0 0 1px',
+        },
+      },
+      h('div', {
+        style: {
+          position: 'relative',
+          width: '100%',
+          minWidth: 0,
+          height: '12px',
+        },
+      },
+      h('div', {
+        'data-session-price-peak-bar': '',
+        style: {
+          position: 'absolute',
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          boxSizing: 'border-box',
+          overflow: 'hidden',
+          borderRadius: '999px',
+          background: PEAK_COLORS.off,
+          boxShadow: 'inset 0 0 0 1px rgba(0, 0, 0, 0.08)',
+        },
+      },
+      barPeriods.map((period, index) => h('span', {
+        key: `peak-${index}`,
+        'data-session-price-peak-segment': '',
+        style: {
+          position: 'absolute',
+          top: 0,
+          bottom: 0,
+          left: `${((period.start - now) / DAY_MS) * 100}%`,
+          width: `${((period.end - period.start) / DAY_MS) * 100}%`,
+          backgroundImage: 'repeating-linear-gradient(135deg, #fbbf24 0 5px, #d97706 5px 10px)',
+        },
+      }))),
+      h('span', {
+        'aria-hidden': 'true',
+        style: {
+          position: 'absolute',
+          left: 0,
+          top: '-1px',
+          bottom: '-1px',
+          width: '3px',
+          borderRadius: '999px',
+          background: 'var(--dsw-alias-label-primary, #fff)',
+          boxShadow: '0 0 0 1px var(--dsw-alias-bg-layer-1, transparent)',
+          pointerEvents: 'none',
+        },
+      })),
+      h('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          minWidth: 0,
+        },
+      },
+      h(PeakTag, { inPeak: peak.inPeak, compact: false }),
+      hint === null ? null : h('span', {
+        'data-session-price-peak-hint': '',
+        style: {
+          minWidth: 0,
+          overflow: 'hidden',
+          color: 'var(--dsw-alias-label-secondary)',
+          fontSize: '11px',
+          lineHeight: 1.2,
+          fontVariantNumeric: 'tabular-nums',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        },
+      }, hint)))
     }
 
     function priceTexts(price, t, rate, locale) {
@@ -372,6 +621,7 @@ window.__ModuleLoader__.load({
       const rate = useRubRate()
       const locale = t('numberLocale')
       const { usdText, rubText, tooltip, unusable } = priceTexts(price, t, rate, locale)
+      const peak = peakStateAt(useNow())
       const chipRef = React.useRef(null)
       const openPanel = () => {
         // The stock Session panel toggle owns the panel's visibility state.
@@ -531,7 +781,7 @@ window.__ModuleLoader__.load({
           role: 'button',
           tabIndex: 0,
           title: tooltip,
-          'aria-label': `${usdText}${rubText === '' ? '' : ` ${rubText}`}, ${t('headerOpenPanel')}`,
+          'aria-label': `${peak.inPeak ? 'x2' : 'x1'}, ${usdText}${rubText === '' ? '' : ` ${rubText}`}, ${t('headerOpenPanel')}`,
           // Keep the panel's outside-pointerdown dismissal from closing it
           // before the click below runs its toggle, so the block closes the
           // panel too instead of reopening it in the same tap.
@@ -547,7 +797,7 @@ window.__ModuleLoader__.load({
             alignItems: 'center',
             justifyContent: 'center',
             flex: 'none',
-            gap: '0',
+            gap: '4px',
             minWidth: 0,
             padding: '0 2px',
             lineHeight: 1,
@@ -558,6 +808,7 @@ window.__ModuleLoader__.load({
             WebkitTapHighlightColor: 'transparent',
           },
         },
+        h(PeakTag, { inPeak: peak.inPeak, compact: true }),
         h('span', {
           style: {
             display: 'inline-flex',
@@ -594,6 +845,48 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function SessionPriceDockContent(props) {
+      const t = props.t
+      const price = props.useProjection('sessionPrice')
+      const rate = useRubRate()
+      const locale = t('numberLocale')
+      const { usdText, tooltip } = priceTexts(price, t, rate, locale)
+      const peak = peakStateAt(useNow())
+
+      return h('span', {
+        'data-session-price-dock': '',
+        title: tooltip,
+        style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '5px',
+          minWidth: 0,
+          boxSizing: 'border-box',
+          padding: '1px 8px',
+          borderRadius: '999px',
+          background: peak.inPeak
+            ? 'rgba(245, 158, 11, 0.10)'
+            : 'rgba(34, 197, 94, 0.10)',
+          color: 'var(--dsw-alias-label-tertiary)',
+          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
+          lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+        },
+      },
+      h(PeakTag, { inPeak: peak.inPeak, compact: true }),
+      usdText)
+    }
+
+    function SessionPriceDock(props) {
+      const narrow = props.useMediaQuery(MOBILE_HEADER_QUERY)
+      if (narrow) return null
+      return h(SessionPriceDockContent, {
+        t: props.t,
+        useProjection: props.useProjection,
+      })
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
@@ -614,12 +907,26 @@ window.__ModuleLoader__.load({
           // space keeps the price visible without printing a heading.
           label: () => '\u200b',
         }, SessionPrice))
+        ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+          name: 'conversation.session.panel.section',
+          id: 'session-price-peak',
+          // Before the Subagents activity (200).
+          order: 199,
+          locale: 'sessionPrice',
+          label: () => '\u200b',
+        }, PeakPrice))
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities',
           id: 'session-price-header',
           order: 0,
           locale: 'sessionPrice',
         }, HeaderPrice))
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'session-price',
+          order: 2,
+          locale: 'sessionPrice',
+        }, SessionPriceDock))
       },
     }
   },
